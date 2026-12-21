@@ -1,0 +1,53 @@
+{
+  "name": "@local/dsh-frost-protocol",
+  "version": "0.1.0",
+  "license": "MIT",
+  "author": "既白",
+  "description": "Frost Protocol — an icy blue cyber theme for DeepSeek Harness.",
+  "homepage": "https://github.com/tide-elegy/dsh-frost-protocol#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tide-elegy/dsh-frost-protocol.git"
+  },
+  "bugs": {
+    "url": "https://github.com/tide-elegy/dsh-frost-protocol/issues"
+  },
+  "type": "module",
+  "keywords": [
+    "dsh-plugin",
+    "dsh-theme",
+    "frost",
+    "cyber"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.4"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-theme"
+      ]
+    }
+  }
+}

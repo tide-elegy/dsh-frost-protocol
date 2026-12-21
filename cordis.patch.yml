@@ -1,0 +1,3 @@
+- insert:
+    - id: frost-protocol
+      name: '@local/dsh-frost-protocol'
