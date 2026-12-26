@@ -2,6 +2,7 @@ window.__ModuleLoader__.load({
   id: '@local/dsh-frost-protocol',
   factory(require) {
     const SOURCE = 'dsh-frost-protocol';
+    const React = require('react');
 
     // One row: [token, light value, dark value]. Every token carries both modes
     // so switching appearance never leaves half of the skin behind.
@@ -334,10 +335,1060 @@ window.__ModuleLoader__.load({
       };
     }
 
+    // ───────────────────────────────────────────────────────────────────────
+    // 深夜自习 · Night study
+    //
+    // A local-only focus companion: dims the whole interface, keeps a quiet
+    // countdown above the composer and never makes a network request. State,
+    // the running deadline and the duration survive reloads via localStorage;
+    // the timer is re-derived from that deadline, so a throttled background
+    // tab cannot make it drift.
+    // ───────────────────────────────────────────────────────────────────────
+    const STUDY_NS = 'frost-protocol';
+    const STUDY_KEY = 'dsh-frost-protocol.study.v1';
+    const MINUTE = 60 * 1000;
+    const STUDY_DURATIONS = [25, 45, 60, 90];
+
+    const STUDY_STRINGS = {
+      zh: {
+        'study.toggle': '深夜自习',
+        'study.toggle.idle': '待开始',
+        'study.toggle.on': '自习中',
+        'study.toggle.paused': '已暂停',
+        'study.toggle.done': '到点',
+        'study.toggle.aria': '深夜自习模式',
+        'study.toggle.hint.on': '点击退出深夜自习模式，本轮不保留',
+        'study.toggle.hint.off': '把世界调暗，开一轮专注自习',
+        'study.title': '深夜自习',
+        'study.phase.idle': '选好时长，再落座。',
+        'study.phase.running': '只看眼前这一页。',
+        'study.phase.paused': '暂停中。',
+        'study.phase.done': '到点了，起来歇歇。',
+        'study.duration.aria': '自习时长',
+        'study.duration.locked': '自习进行中，时长已锁定',
+        'study.duration.restart': '切换时长会重置本轮',
+        'study.duration.running': '{n} 分钟 · 进行中',
+        'study.minutes': '{n} 分钟',
+        'study.time.aria': '剩余时间 {time}',
+        'study.action.start': '开始',
+        'study.action.resume': '继续',
+        'study.action.pause': '暂停',
+        'study.action.again': '再来一轮',
+        'study.action.reset': '重置',
+        'study.action.exit': '退出自习，清空本轮',
+        'study.announce.idle': '已选 {n} 分钟，准备开始。',
+        'study.announce.running': '自习进行中，本轮 {n} 分钟。',
+        'study.announce.paused': '已暂停。',
+        'study.announce.done': '时间到，本轮自习结束。站起来，喝口水，让眼睛离开屏幕。',
+      },
+      en: {
+        'study.toggle': 'Night study',
+        'study.toggle.idle': 'Ready',
+        'study.toggle.on': 'Studying',
+        'study.toggle.paused': 'Paused',
+        'study.toggle.done': 'Time\'s up',
+        'study.toggle.aria': 'Night study mode',
+        'study.toggle.hint.on': 'End night study mode. This round will not be kept.',
+        'study.toggle.hint.off': 'Dim the room and start a focused study round',
+        'study.title': 'Night study',
+        'study.phase.idle': 'Pick a length. Then begin.',
+        'study.phase.running': 'One page at a time.',
+        'study.phase.paused': 'Paused.',
+        'study.phase.done': 'Time\'s up. Stand up.',
+        'study.duration.aria': 'Study duration',
+        'study.duration.locked': 'The timer is running; the length is locked',
+        'study.duration.restart': 'Changing the length resets this round',
+        'study.duration.running': '{n} min · in progress',
+        'study.minutes': '{n} minutes',
+        'study.time.aria': 'Time remaining {time}',
+        'study.action.start': 'Begin',
+        'study.action.resume': 'Resume',
+        'study.action.pause': 'Pause',
+        'study.action.again': 'Go again',
+        'study.action.reset': 'Reset',
+        'study.action.exit': 'Exit study mode and clear this round',
+        'study.announce.idle': '{n} minutes selected. Ready when you are.',
+        'study.announce.running': 'Study round in progress: {n} minutes.',
+        'study.announce.paused': 'Paused.',
+        'study.announce.done': 'Time is up. This study round is over. Stand up, drink some water, and let your eyes rest.',
+      },
+    };
+
+    const fallbackT = (key, params) => {
+      let text = STUDY_STRINGS.zh[key] ?? key;
+      if (params) {
+        text = text.replace(/\{(\w+)\}/g, (match, name) => (
+          name in params ? String(params[name]) : match
+        ));
+      }
+      return text;
+    };
+
+    const formatClock = (ms) => {
+      const total = Math.max(0, Math.ceil(ms / 1000));
+      const minutes = Math.floor(total / 60);
+      const seconds = total % 60;
+      return String(minutes).padStart(2, '0') + ':' + String(seconds).padStart(2, '0');
+    };
+
+    const studyPhase = (state) => {
+      if (state.done) return 'done';
+      if (state.running) return 'running';
+      if (state.remaining < state.duration * MINUTE) return 'paused';
+      return 'idle';
+    };
+
+    const studyDefaults = () => ({
+      on: false,
+      duration: 25,
+      remaining: 25 * MINUTE,
+      endsAt: 0,
+      running: false,
+      done: false,
+    });
+
+    function loadStudyState() {
+      const fallback = studyDefaults();
+      let saved;
+      try {
+        saved = JSON.parse(window.localStorage.getItem(STUDY_KEY) || 'null');
+      } catch {
+        saved = null;
+      }
+      if (!saved || typeof saved !== 'object') return fallback;
+      const duration = STUDY_DURATIONS.includes(saved.duration) ? saved.duration : fallback.duration;
+      if (saved.on !== true) return { ...fallback, duration };
+      if (saved.running === true && Number.isFinite(saved.endsAt)) {
+        const left = Math.min(duration * MINUTE, saved.endsAt - Date.now());
+        if (left <= 0) {
+          return { on: true, duration, remaining: 0, endsAt: 0, running: false, done: true };
+        }
+        return { on: true, duration, remaining: left, endsAt: saved.endsAt, running: true, done: false };
+      }
+      if (saved.done === true) {
+        return { on: true, duration, remaining: 0, endsAt: 0, running: false, done: true };
+      }
+      const remaining = Number.isFinite(saved.remaining)
+        ? Math.max(0, Math.min(duration * MINUTE, saved.remaining))
+        : duration * MINUTE;
+      return { on: true, duration, remaining, endsAt: 0, running: false, done: false };
+    }
+
+    function createStudyStore() {
+      let state = loadStudyState();
+      let timer = null;
+      let audio = null;
+      let lastSecond = null;
+      let disposed = false;
+      let needsChime = false;
+      let doneAt = 0;
+      const listeners = new Set();
+
+      const emit = () => {
+        for (const listener of [...listeners]) {
+          try {
+            listener();
+          } catch (error) {
+            console.error('[frost-protocol] study listener failed', error);
+          }
+        }
+      };
+
+      const save = () => {
+        try {
+          window.localStorage.setItem(STUDY_KEY, JSON.stringify({
+            on: state.on,
+            duration: state.duration,
+            remaining: state.remaining,
+            endsAt: state.endsAt,
+            running: state.running,
+            done: state.done,
+          }));
+        } catch {
+          // Storage may be unavailable or full; the session still runs in memory.
+        }
+      };
+
+      const update = (patch) => {
+        state = { ...state, ...patch };
+        save();
+        emit();
+      };
+
+      const stopTicker = () => {
+        if (timer !== null) {
+          window.clearInterval(timer);
+          timer = null;
+        }
+        lastSecond = null;
+      };
+
+      const ensureAudio = () => {
+        try {
+          if (disposed) return null;
+          const AudioCtor = window.AudioContext || window.webkitAudioContext;
+          if (!AudioCtor) return null;
+          if (!audio) audio = new AudioCtor();
+          if (audio.state === 'suspended') {
+            const resumed = audio.resume();
+            if (resumed && typeof resumed.then === 'function') {
+              resumed.then(() => {
+                if (!disposed && state.done) prime();
+              }).catch(() => {});
+            }
+          }
+          return audio;
+        } catch {
+          // Silent completion is still a complete countdown.
+          return null;
+        }
+      };
+
+      const chime = () => {
+        try {
+          if (!audio || audio.state !== 'running') return false;
+          const t0 = audio.currentTime + 0.02;
+          [[659.25, 0], [880, 0.18]].forEach(([frequency, delay]) => {
+            const osc = audio.createOscillator();
+            const gain = audio.createGain();
+            const startAt = t0 + delay;
+            osc.type = 'sine';
+            osc.frequency.value = frequency;
+            gain.gain.setValueAtTime(0.0001, startAt);
+            gain.gain.exponentialRampToValueAtTime(0.05, startAt + 0.03);
+            gain.gain.exponentialRampToValueAtTime(0.0001, startAt + 0.7);
+            osc.connect(gain);
+            gain.connect(audio.destination);
+            osc.start(startAt);
+            osc.stop(startAt + 0.75);
+          });
+          return true;
+        } catch {
+          // Ignore an audio device that disappears mid-round.
+          return false;
+        }
+      };
+
+      function finish() {
+        stopTicker();
+        doneAt = Date.now();
+        needsChime = true;
+        update({ running: false, remaining: 0, endsAt: 0, done: true });
+        if (chime()) needsChime = false;
+      }
+
+      function prime() {
+        if (disposed || !state.on) return;
+        ensureAudio();
+        if (state.done && needsChime && doneAt && Date.now() - doneAt < 2 * MINUTE) {
+          if (chime()) needsChime = false;
+        }
+      }
+
+      function tick() {
+        if (!state.running) {
+          stopTicker();
+          return;
+        }
+        const left = Math.max(0, Math.min(state.duration * MINUTE, state.endsAt - Date.now()));
+        if (left <= 0) {
+          finish();
+          return;
+        }
+        const second = Math.ceil(left / 1000);
+        if (second === lastSecond) return;
+        lastSecond = second;
+        state = { ...state, remaining: left };
+        emit();
+      }
+
+      const startTicker = () => {
+        if (timer !== null) return;
+        lastSecond = Math.ceil(state.remaining / 1000);
+        timer = window.setInterval(tick, 250);
+      };
+
+      function start() {
+        if (state.running || !state.on) return;
+        needsChime = false;
+        doneAt = 0;
+        const remaining = state.done || state.remaining <= 0
+          ? state.duration * MINUTE
+          : state.remaining;
+        ensureAudio();
+        state = { ...state, running: true, done: false, remaining, endsAt: Date.now() + remaining };
+        save();
+        startTicker();
+        emit();
+      }
+
+      function pause() {
+        if (!state.running) return;
+        const left = Math.max(0, Math.min(state.duration * MINUTE, state.endsAt - Date.now()));
+        if (left <= 0) {
+          finish();
+          return;
+        }
+        stopTicker();
+        update({ running: false, remaining: left, endsAt: 0 });
+      }
+
+      function reset() {
+        if (!state.on) return;
+        stopTicker();
+        needsChime = false;
+        doneAt = 0;
+        update({ running: false, remaining: state.duration * MINUTE, endsAt: 0, done: false });
+      }
+
+      function select(minutes) {
+        if (state.running || !STUDY_DURATIONS.includes(minutes)) return;
+        stopTicker();
+        needsChime = false;
+        doneAt = 0;
+        update({
+          duration: minutes,
+          remaining: minutes * MINUTE,
+          endsAt: 0,
+          running: false,
+          done: false,
+        });
+      }
+
+      function exit() {
+        stopTicker();
+        needsChime = false;
+        doneAt = 0;
+        update({
+          on: false,
+          running: false,
+          done: false,
+          remaining: state.duration * MINUTE,
+          endsAt: 0,
+        });
+      }
+
+      function toggle() {
+        if (state.on) {
+          exit();
+          return;
+        }
+        stopTicker();
+        needsChime = false;
+        doneAt = 0;
+        update({
+          on: true,
+          running: false,
+          done: false,
+          remaining: state.duration * MINUTE,
+          endsAt: 0,
+        });
+      }
+
+      if (state.running) startTicker();
+
+      return {
+        get: () => state,
+        subscribe(listener) {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+        start,
+        pause,
+        reset,
+        select,
+        exit,
+        toggle,
+        prime,
+        dispose() {
+          disposed = true;
+          needsChime = false;
+          doneAt = 0;
+          stopTicker();
+          if (audio && typeof audio.close === 'function') {
+            try {
+              audio.close().catch(() => {});
+            } catch {
+              // Already closed.
+            }
+          }
+          audio = null;
+          listeners.clear();
+        },
+      };
+    }
+
+    const STUDY_CSS = `
+    /* Frost Protocol · 深夜自习. Scoped to html/body[data-frost-study] and .fsp-*. */
+    /* A fixed backdrop shades everything behind it. A transparent hole is
+       clipped around the study bar and composer, so those two surfaces keep
+       their real colours, icons and contrast while the rest of the room dims. */
+    .fsp-shade {
+      position: fixed;
+      inset: 0;
+      z-index: 2147483000;
+      display: none;
+      pointer-events: none;
+      -webkit-backdrop-filter: brightness(0.78) saturate(0.85);
+      backdrop-filter: brightness(0.78) saturate(0.85);
+    }
+    body[data-frost-study] > .fsp-shade { display: block; }
+    body[data-frost-study][data-ds-dark-theme] > .fsp-shade {
+      -webkit-backdrop-filter: brightness(0.72) saturate(0.88);
+      backdrop-filter: brightness(0.72) saturate(0.88);
+    }
+    body[data-frost-study] [data-composer-card] {
+      transition: border-color 180ms ease, box-shadow 180ms ease;
+    }
+
+    body[data-frost-protocol] {
+      --fsp-fg: #0B243B;
+      --fsp-muted: #486985;
+      --fsp-accent: #0A6FDB;
+      --fsp-accent-solid: #0A6FDB;
+      --fsp-accent-hover: #075BB6;
+      --fsp-on-accent: #F5FAFF;
+      --fsp-accent-soft: rgba(10, 111, 219, 0.10);
+      --fsp-border: rgba(10, 111, 219, 0.24);
+      --fsp-border-soft: rgba(10, 111, 219, 0.12);
+      --fsp-bar-bg: linear-gradient(140deg, rgba(250, 253, 255, 0.96) 0%, rgba(223, 239, 255, 0.95) 100%);
+      --fsp-bar-shadow: 0 12px 30px -22px rgba(4, 50, 105, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.7);
+      --fsp-soft-fill: rgba(10, 111, 219, 0.06);
+    }
+    body[data-frost-protocol][data-ds-dark-theme] {
+      --fsp-fg: #E8F4FF;
+      --fsp-muted: #8EADC6;
+      --fsp-accent: #7ADFFF;
+      --fsp-accent-solid: #6FD9FF;
+      --fsp-accent-hover: #9BE7FF;
+      --fsp-on-accent: #042031;
+      --fsp-accent-soft: rgba(111, 217, 255, 0.12);
+      --fsp-border: rgba(111, 217, 255, 0.26);
+      --fsp-border-soft: rgba(111, 217, 255, 0.12);
+      --fsp-bar-bg: linear-gradient(140deg, rgba(10, 28, 48, 0.91) 0%, rgba(4, 14, 27, 0.95) 100%);
+      --fsp-bar-shadow: 0 18px 44px -26px rgba(0, 0, 0, 0.9), 0 0 40px -30px rgba(75, 190, 255, 0.55), inset 0 1px 0 rgba(165, 225, 255, 0.09);
+      --fsp-soft-fill: rgba(255, 255, 255, 0.035);
+    }
+
+    .fsp-moon { flex: 0 0 auto; display: block; }
+
+    .fsp-toggle {
+      -webkit-appearance: none;
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      box-sizing: border-box;
+      height: 28px;
+      padding: 0 10px;
+      border: 1px solid var(--fsp-border);
+      border-radius: 999px;
+      background: transparent;
+      color: var(--fsp-muted);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: color 160ms ease, background-color 160ms ease, border-color 160ms ease, box-shadow 160ms ease;
+    }
+    .fsp-toggle:hover {
+      color: var(--fsp-fg);
+      background: var(--fsp-accent-soft);
+      border-color: var(--fsp-border);
+    }
+    .fsp-toggle.is-on {
+      color: var(--fsp-accent-solid);
+      background: var(--fsp-accent-soft);
+      border-color: var(--fsp-border);
+      box-shadow: 0 0 0 1px var(--fsp-border-soft), 0 0 20px -10px var(--fsp-accent);
+    }
+
+    .fsp-bar {
+      position: relative;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px 12px;
+      box-sizing: border-box;
+      width: 100%;
+      max-width: var(--dsh-composer-card-max-width, 52rem);
+      margin: 0 auto 8px;
+      padding: 9px 10px 9px 14px;
+      border: 1px solid var(--fsp-border);
+      border-radius: 16px;
+      background: var(--fsp-bar-bg);
+      color: var(--fsp-fg);
+      box-shadow: var(--fsp-bar-shadow);
+      font-family: inherit;
+      font-size: 12px;
+      line-height: 1.35;
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      animation: fsp-bar-in 180ms ease-out both;
+    }
+    @keyframes fsp-bar-in {
+      from { opacity: 0; transform: translateY(4px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    .fsp-head {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      min-width: 0;
+      flex: 0 1 auto;
+    }
+    .fsp-heading {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--fsp-fg);
+      font-size: 12.5px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      white-space: nowrap;
+    }
+    .fsp-heading .fsp-moon { color: var(--fsp-accent); }
+    .fsp-sub {
+      color: var(--fsp-muted);
+      font-size: 12px;
+      line-height: 1.4;
+      overflow-wrap: anywhere;
+    }
+    .fsp-bar[data-fsp-phase="done"] .fsp-sub { color: var(--fsp-accent); }
+
+    .fsp-presets {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      border: 1px solid var(--fsp-border-soft);
+      border-radius: 10px;
+      background: var(--fsp-soft-fill);
+    }
+    .fsp-duration-fixed {
+      display: inline-flex;
+      align-items: center;
+      box-sizing: border-box;
+      height: 30px;
+      padding: 0 12px;
+      border: 1px solid var(--fsp-border-soft);
+      border-radius: 10px;
+      background: var(--fsp-soft-fill);
+      color: var(--fsp-muted);
+      font-size: 12px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+      white-space: nowrap;
+    }
+    .fsp-chip {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 26px;
+      padding: 0 9px;
+      border: 1px solid transparent;
+      border-radius: 7px;
+      background: transparent;
+      color: var(--fsp-muted);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      line-height: 1;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: color 150ms ease, background-color 150ms ease, border-color 150ms ease;
+    }
+    .fsp-chip:hover:not(:disabled) {
+      color: var(--fsp-fg);
+      background: var(--fsp-accent-soft);
+    }
+    .fsp-chip[aria-pressed="true"] {
+      color: var(--fsp-on-accent);
+      font-weight: 600;
+      background: var(--fsp-accent-solid);
+      border-color: var(--fsp-accent-solid);
+      box-shadow: 0 2px 8px -4px var(--fsp-accent);
+    }
+    .fsp-chip[aria-pressed="true"]:hover:not(:disabled) {
+      color: var(--fsp-on-accent);
+      background: var(--fsp-accent-hover);
+      border-color: var(--fsp-accent-hover);
+    }
+    .fsp-chip:disabled {
+      opacity: 1;
+      cursor: not-allowed;
+    }
+
+    .fsp-clock {
+      margin-left: auto;
+      color: var(--fsp-fg);
+      font-size: 21px;
+      font-weight: 600;
+      line-height: 1;
+      letter-spacing: 0.02em;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .fsp-bar[data-fsp-phase="running"] .fsp-clock,
+    .fsp-bar[data-fsp-phase="done"] .fsp-clock {
+      color: var(--fsp-accent);
+    }
+    .fsp-bar[data-fsp-phase="paused"] .fsp-clock { opacity: 0.66; }
+
+    .fsp-actions {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      flex: 0 0 auto;
+    }
+    .fsp-btn {
+      -webkit-appearance: none;
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-sizing: border-box;
+      height: 30px;
+      padding: 0 12px;
+      border: 1px solid transparent;
+      border-radius: 9px;
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      line-height: 1;
+      white-space: nowrap;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background-color 150ms ease, color 150ms ease;
+    }
+    .fsp-primary {
+      background: var(--fsp-accent-solid);
+      color: var(--fsp-on-accent);
+    }
+    .fsp-primary:hover { background: var(--fsp-accent-hover); }
+    .fsp-ghost {
+      padding: 0 11px;
+      background: transparent;
+      color: var(--fsp-muted);
+      border-color: var(--fsp-border-soft);
+    }
+    .fsp-ghost:hover {
+      color: var(--fsp-fg);
+      background: var(--fsp-accent-soft);
+      border-color: var(--fsp-border);
+    }
+    .fsp-exit {
+      -webkit-appearance: none;
+      appearance: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 32px;
+      height: 32px;
+      padding: 0;
+      border: 1px solid var(--fsp-border);
+      border-radius: 9px;
+      background: transparent;
+      color: var(--fsp-fg);
+      text-decoration: none;
+      cursor: pointer;
+      transition: color 150ms ease, background-color 150ms ease;
+    }
+    .fsp-exit:hover {
+      color: var(--fsp-fg);
+      background: var(--fsp-accent-soft);
+    }
+
+    .fsp-toggle:focus-visible,
+    .fsp-chip:focus-visible,
+    .fsp-btn:focus-visible,
+    .fsp-exit:focus-visible {
+      outline: 2px solid var(--fsp-accent);
+      outline-offset: 2px;
+    }
+    .fsp-toggle,
+    .fsp-chip,
+    .fsp-exit,
+    .fsp-btn {
+      text-decoration: none;
+    }
+
+    .fsp-sr {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip: rect(0, 0, 0, 0);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .fsp-toggle,
+      .fsp-chip,
+      .fsp-btn,
+      .fsp-exit { transition: none; }
+      body[data-frost-study] [data-composer-card] { transition: none; }
+      .fsp-bar { animation: none; }
+    }
+    `;
+
+    function mountStudy(ctx, store) {
+      const html = document.documentElement;
+      const body = document.body;
+      const style = document.createElement('style');
+      style.dataset.dshTheme = SOURCE + '-study';
+      style.textContent = STUDY_CSS;
+      document.head.appendChild(style);
+      const shade = document.createElement('div');
+      shade.className = 'fsp-shade';
+      shade.setAttribute('aria-hidden', 'true');
+      body.appendChild(shade);
+
+      let titleMarked = false;
+      let frame = 0;
+      let wasOn = false;
+      let geometryTimer = 0;
+      const watched = new Set();
+      const resizeObserver = typeof window.ResizeObserver === 'function'
+        ? new window.ResizeObserver(() => scheduleLayout())
+        : null;
+      const watch = (element) => {
+        if (!resizeObserver || !element || watched.has(element)) return;
+        watched.add(element);
+        resizeObserver.observe(element);
+      };
+      function syncLayout() {
+        frame = 0;
+        if (!store.get().on) {
+          shade.style.clipPath = '';
+          return;
+        }
+        const bar = document.getElementById('frost-study-bar');
+        const card = document.querySelector('[data-composer-card]');
+        watch(bar);
+        watch(card);
+        const rects = [];
+        for (const element of [bar, card]) {
+          if (!element) continue;
+          const rect = element.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) rects.push(rect);
+        }
+        const vw = Number(window.innerWidth) || 0;
+        const vh = Number(window.innerHeight) || 0;
+        if (!rects.length || vw <= 0 || vh <= 0) {
+          shade.style.clipPath = '';
+          return;
+        }
+        const left = Math.max(0, Math.floor(Math.min(...rects.map((rect) => rect.left)) - 10));
+        const top = Math.max(0, Math.floor(Math.min(...rects.map((rect) => rect.top)) - 10));
+        const right = Math.min(vw, Math.ceil(Math.max(...rects.map((rect) => rect.right)) + 10));
+        const bottom = Math.min(vh, Math.ceil(Math.max(...rects.map((rect) => rect.bottom)) + 10));
+        if (right <= left || bottom <= top) {
+          shade.style.clipPath = '';
+          return;
+        }
+        shade.style.clipPath = 'polygon(evenodd, '
+          + '0px 0px, ' + vw + 'px 0px, ' + vw + 'px ' + vh + 'px, 0px ' + vh + 'px, 0px 0px, '
+          + left + 'px ' + top + 'px, ' + right + 'px ' + top + 'px, '
+          + right + 'px ' + bottom + 'px, ' + left + 'px ' + bottom + 'px, '
+          + left + 'px ' + top + 'px)';
+      }
+      function scheduleLayout() {
+        if (!store.get().on || frame) return;
+        if (typeof window.requestAnimationFrame === 'function') {
+          frame = window.requestAnimationFrame(syncLayout);
+        } else {
+          syncLayout();
+        }
+      }
+      const syncTitle = () => {
+        const done = store.get().done === true;
+        if (done && !titleMarked) {
+          titleMarked = true;
+          document.title = '⏰ ' + document.title;
+        } else if (!done && titleMarked) {
+          titleMarked = false;
+          if (document.title.startsWith('⏰ ')) document.title = document.title.slice(2);
+        }
+      };
+      const sync = () => {
+        const on = store.get().on === true;
+        if (on) {
+          if (!html.hasAttribute('data-frost-study')) html.setAttribute('data-frost-study', '');
+          if (!body.hasAttribute('data-frost-study')) body.setAttribute('data-frost-study', '');
+        } else {
+          html.removeAttribute('data-frost-study');
+          body.removeAttribute('data-frost-study');
+        }
+        if (on) {
+          if (!wasOn) syncLayout();
+          if (!geometryTimer) geometryTimer = window.setInterval(scheduleLayout, 500);
+          scheduleLayout();
+        } else {
+          shade.style.clipPath = '';
+          if (frame && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(frame);
+          frame = 0;
+          if (geometryTimer) {
+            window.clearInterval(geometryTimer);
+            geometryTimer = 0;
+          }
+        }
+        wasOn = on;
+        syncTitle();
+      };
+      sync();
+      const unsubscribe = store.subscribe(sync);
+      const onGesture = () => store.prime();
+      const onVisibility = () => {
+        if (document.visibilityState === 'visible') store.prime();
+      };
+      window.addEventListener('pointerdown', onGesture, true);
+      window.addEventListener('keydown', onGesture, true);
+      window.addEventListener('resize', scheduleLayout);
+      window.addEventListener('scroll', scheduleLayout, true);
+      document.addEventListener('input', scheduleLayout, true);
+      document.addEventListener('focusin', scheduleLayout, true);
+      document.addEventListener('visibilitychange', onVisibility);
+
+      return () => {
+        unsubscribe();
+        window.removeEventListener('pointerdown', onGesture, true);
+        window.removeEventListener('keydown', onGesture, true);
+        window.removeEventListener('resize', scheduleLayout);
+        window.removeEventListener('scroll', scheduleLayout, true);
+        document.removeEventListener('input', scheduleLayout, true);
+        document.removeEventListener('focusin', scheduleLayout, true);
+        document.removeEventListener('visibilitychange', onVisibility);
+        if (frame && typeof window.cancelAnimationFrame === 'function') window.cancelAnimationFrame(frame);
+        frame = 0;
+        if (geometryTimer) window.clearInterval(geometryTimer);
+        geometryTimer = 0;
+        if (resizeObserver) resizeObserver.disconnect();
+        watched.clear();
+        store.dispose();
+        style.remove();
+        shade.remove();
+        html.removeAttribute('data-frost-study');
+        body.removeAttribute('data-frost-study');
+        if (titleMarked) {
+          titleMarked = false;
+          if (document.title.startsWith('⏰ ')) document.title = document.title.slice(2);
+        }
+      };
+    }
+
+    function useStudy(store) {
+      const [snapshot, setSnapshot] = React.useState(() => store.get());
+      React.useEffect(() => store.subscribe(() => setSnapshot(store.get())), [store]);
+      return snapshot;
+    }
+
+    function MoonIcon() {
+      return React.createElement('svg', {
+        className: 'fsp-moon',
+        width: 14,
+        height: 14,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        focusable: 'false',
+      }, React.createElement('path', { d: 'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z' }));
+    }
+
+    function CloseIcon() {
+      return React.createElement('svg', {
+        width: 14,
+        height: 14,
+        viewBox: '0 0 24 24',
+        fill: 'none',
+        stroke: 'currentColor',
+        strokeWidth: 1.8,
+        strokeLinecap: 'round',
+        strokeLinejoin: 'round',
+        'aria-hidden': 'true',
+        focusable: 'false',
+      }, React.createElement('path', { d: 'M6 6l12 12M18 6L6 18' }));
+    }
+
+    function makeStudyToggle(store) {
+      return function FrostStudyToggle(props) {
+        const t = props.t || fallbackT;
+        const state = useStudy(store);
+        const phase = studyPhase(state);
+        let labelKey = 'study.toggle';
+        if (state.on) {
+          labelKey = phase === 'running'
+            ? 'study.toggle.on'
+            : phase === 'paused'
+              ? 'study.toggle.paused'
+              : phase === 'done'
+                ? 'study.toggle.done'
+                : 'study.toggle.idle';
+        }
+        const statusLabel = state.on ? t(labelKey) : '';
+        const label = state.on ? t('study.toggle') + ' · ' + statusLabel : t('study.toggle');
+        const aria = state.on
+          ? t('study.toggle.aria') + ' · ' + statusLabel
+          : t('study.toggle.aria');
+        const title = t(state.on ? 'study.toggle.hint.on' : 'study.toggle.hint.off');
+        return React.createElement('button', {
+          type: 'button',
+          id: 'frost-study-toggle',
+          className: 'fsp-toggle' + (state.on ? ' is-on' : ''),
+          'aria-pressed': state.on,
+          'aria-controls': state.on ? 'frost-study-bar' : undefined,
+          'aria-label': aria,
+          title,
+          onClick: () => {
+            const opening = !state.on;
+            store.toggle();
+            if (opening) {
+              window.setTimeout(() => {
+                const target = document.querySelector('#frost-study-bar .fsp-chip[aria-pressed="true"]')
+                  || document.getElementById('frost-study-primary');
+                if (target && typeof target.focus === 'function') target.focus();
+              }, 0);
+            }
+          },
+        }, React.createElement(MoonIcon), React.createElement('span', null, label));
+      };
+    }
+
+    function makeStudyBar(store) {
+      return function FrostStudyBar(props) {
+        const t = props.t || fallbackT;
+        const state = useStudy(store);
+        if (!state.on) return null;
+        const phase = studyPhase(state);
+        const time = formatClock(state.remaining);
+        const primaryLabel = phase === 'running'
+          ? t('study.action.pause')
+          : phase === 'paused'
+            ? t('study.action.resume')
+            : phase === 'done'
+              ? t('study.action.again')
+              : t('study.action.start');
+        const onPrimary = () => {
+          if (phase === 'running') store.pause();
+          else store.start();
+        };
+        const showReset = phase !== 'idle';
+        const exitToToggle = () => {
+          store.exit();
+          window.setTimeout(() => {
+            const toggle = document.getElementById('frost-study-toggle');
+            if (toggle && typeof toggle.focus === 'function') toggle.focus();
+          }, 0);
+        };
+        const durationControl = state.running
+          ? React.createElement('div', {
+            className: 'fsp-duration-fixed',
+            title: t('study.duration.locked'),
+          }, t('study.duration.running', { n: state.duration }))
+          : React.createElement('div', {
+            className: 'fsp-presets',
+            role: 'group',
+            'aria-label': t('study.duration.aria'),
+          }, ...STUDY_DURATIONS.map((minutes) => React.createElement('button', {
+            key: minutes,
+            id: 'frost-study-duration-' + minutes,
+            type: 'button',
+            className: 'fsp-chip',
+            'aria-pressed': state.duration === minutes,
+            'aria-label': t('study.minutes', { n: minutes }),
+            title: phase === 'paused' ? t('study.duration.restart') : undefined,
+            onClick: () => store.select(minutes),
+          }, minutes + '′')));
+        const announce = t('study.announce.' + phase, { n: state.duration });
+
+        return React.createElement('div', {
+          id: 'frost-study-bar',
+          className: 'fsp-bar',
+          role: 'group',
+          'aria-label': t('study.title'),
+          'data-fsp-phase': phase,
+          onKeyDown: (event) => {
+            if (event.key === 'Escape' && (phase === 'idle' || phase === 'done')) {
+              event.preventDefault();
+              event.stopPropagation();
+              exitToToggle();
+            }
+          },
+        },
+          React.createElement('div', { className: 'fsp-head' },
+            React.createElement('div', { className: 'fsp-heading' },
+              React.createElement(MoonIcon),
+              React.createElement('span', null, t('study.title')),
+            ),
+            React.createElement('div', { id: 'frost-study-sub', className: 'fsp-sub' }, t('study.phase.' + phase)),
+          ),
+          durationControl,
+          React.createElement('div', {
+            className: 'fsp-clock',
+            role: 'timer',
+            'aria-live': 'off',
+            'aria-label': t('study.time.aria', { time }),
+          }, time),
+          React.createElement('div', { className: 'fsp-actions' },
+            React.createElement('button', {
+              type: 'button',
+              id: 'frost-study-primary',
+              className: 'fsp-btn fsp-primary',
+              onClick: onPrimary,
+            }, primaryLabel),
+            showReset && React.createElement('button', {
+              type: 'button',
+              className: 'fsp-btn fsp-ghost',
+              onClick: () => store.reset(),
+            }, t('study.action.reset')),
+            React.createElement('button', {
+              type: 'button',
+              className: 'fsp-exit',
+              'aria-label': t('study.action.exit'),
+              title: t('study.action.exit'),
+              onClick: exitToToggle,
+            }, React.createElement(CloseIcon)),
+          ),
+          React.createElement('span', {
+            className: 'fsp-sr',
+            role: 'status',
+            'aria-live': 'polite',
+            'aria-atomic': 'true',
+          }, announce),
+        );
+      };
+    }
+
     return {
-      inject: ['theme'],
+      inject: ['theme', 'locale', 'slots'],
       apply(ctx) {
         ctx.effect(() => mount(ctx));
+        ctx.effect(() => ctx.locale.register(STUDY_NS, STUDY_STRINGS));
+        const studyStore = createStudyStore();
+        ctx.effect(() => mountStudy(ctx, studyStore));
+        ctx.slots.inject('conversation.input.right', () => ctx.slots.register({
+          name: 'conversation.input.right',
+          id: 'frost-study-toggle',
+          order: 0,
+          locale: STUDY_NS,
+        }, makeStudyToggle(studyStore)));
+        ctx.slots.inject('conversation.input.dock', () => ctx.slots.register({
+          name: 'conversation.input.dock',
+          id: 'frost-study-bar',
+          order: 15,
+          locale: STUDY_NS,
+        }, makeStudyBar(studyStore)));
       },
     };
 

@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-frost-protocol",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "author": "既白",
-  "description": "Frost Protocol — an icy blue cyber theme for DeepSeek Harness.",
+  "description": "Frost Protocol — an icy blue cyber theme for DeepSeek Harness, with a night study focus mode.",
   "homepage": "https://github.com/tide-elegy/dsh-frost-protocol#readme",
   "repository": {
     "type": "git",
@@ -17,7 +17,10 @@
     "dsh-plugin",
     "dsh-theme",
     "frost",
-    "cyber"
+    "cyber",
+    "night-study",
+    "focus",
+    "timer"
   ],
   "engines": {
     "dsh": "^0.3.0-rc.4"
